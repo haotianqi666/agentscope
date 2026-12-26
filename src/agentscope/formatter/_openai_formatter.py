@@ -399,16 +399,20 @@ class OpenAIChatFormatter(_OpenAIFormatterBase):
                             )
 
                 elif isinstance(block, ToolCallBlock):
-                    tool_calls.append(
-                        {
-                            "id": block.id,
-                            "type": "function",
-                            "function": {
-                                "name": block.name,
-                                "arguments": block.input,
-                            },
+                    call: dict[str, Any] = {
+                        "id": block.id,
+                        "type": "function",
+                        "function": {
+                            "name": block.name,
+                            "arguments": block.input,
                         },
-                    )
+                    }
+                    signature = block.google_thought_signature
+                    if signature:
+                        call["extra_content"] = {
+                            "google": {"thought_signature": signature},
+                        }
+                    tool_calls.append(call)
 
                 elif isinstance(block, ToolResultBlock):
                     if content_blocks or tool_calls:

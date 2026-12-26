@@ -25,6 +25,9 @@ from utils import AnyString
 
 from agentscope.exception import ContentBlockedError
 from agentscope.message import (
+    AssistantMsg,
+    Msg,
+    ToolResultBlock,
     TextBlock,
     ToolCallBlock,
     ThinkingBlock,
@@ -406,6 +409,50 @@ class TestOpenAIChatNonStream(IsolatedAsyncioTestCase):
                 ],
             ),
         )
+
+    async def test_google_signature_stays_on_its_tool_call(self) -> None:
+        """Replay only the signed call's Google metadata after storage."""
+        completion = _mock_completion(
+            tool_calls=[
+                {"id": "a", "name": "weather", "arguments": "{}"},
+                {"id": "b", "name": "time", "arguments": "{}"},
+            ],
+        )
+        calls = completion.choices[0].message.tool_calls
+        calls[0].extra_content = {
+            "google": {"thought_signature": "c2ln", "other": "ignore"},
+        }
+        calls[1].extra_content = {"other": "ignore"}
+        create = AsyncMock(return_value=completion)
+        self.mock_client.chat.completions.create = create
+        result = await self.model([])
+        history = AssistantMsg(
+            "assistant",
+            content=[
+                *result.content,
+                ToolResultBlock(id="a", name="weather", output="clear"),
+                ToolResultBlock(id="b", name="time", output="noon"),
+            ],
+        )
+        await self.model([Msg.model_validate_json(history.model_dump_json())])
+        sent = create.call_args.kwargs["messages"]
+        self.assertEqual(
+            sent[0]["tool_calls"],
+            [
+                {
+                    "id": "a",
+                    "type": "function",
+                    "function": {"name": "weather", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "c2ln"}},
+                },
+                {
+                    "id": "b",
+                    "type": "function",
+                    "function": {"name": "time", "arguments": "{}"},
+                },
+            ],
+        )
+        self.assertEqual([m["tool_call_id"] for m in sent[1:]], ["a", "b"])
 
     async def test_audio_response(
         self,
@@ -980,6 +1027,33 @@ class TestOpenAIChatStream(IsolatedAsyncioTestCase):
                         ),
                     ],
                 ),
+            ],
+        )
+
+    async def test_stream_google_signature_on_later_delta(self) -> None:
+        """A signature arriving after the call ID survives accumulation."""
+        start = _make_tool_call_delta(0, "call-1", "weather", "{")
+        end = _make_tool_call_delta(0, arguments="}")
+        end.extra_content = {"google": {"thought_signature": "c2ln"}}
+        chunks = [
+            _make_stream_chunk(tool_calls=[start]),
+            _make_stream_chunk(tool_calls=[end], finish_reason="tool_calls"),
+        ]
+        self.mock_client.chat.completions.create = AsyncMock(
+            return_value=_MockAsyncStream(chunks),
+        )
+        responses = [r async for r in await self.model([])]
+        history = AssistantMsg("assistant", content=responses[-1].content)
+        sent = await self.model.formatter.format([history])
+        self.assertEqual(
+            sent[0]["tool_calls"],
+            [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "weather", "arguments": "{}"},
+                    "extra_content": end.extra_content,
+                },
             ],
         )
 

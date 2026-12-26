@@ -49,6 +49,17 @@ else:
     AsyncStream = Any
 
 
+def _tool_call_extras(tool_call: Any) -> dict[str, str]:
+    """Keep only the signature required by Gemini's OpenAI endpoint."""
+    extra = getattr(tool_call, "extra_content", None)
+    google = extra.get("google") if isinstance(extra, Mapping) else None
+    if isinstance(google, Mapping):
+        signature = google.get("thought_signature")
+        if isinstance(signature, str) and signature:
+            return {"google_thought_signature": signature}
+    return {}
+
+
 class OpenAIChatModel(ChatModelBase):
     """The OpenAI Chat Completions model."""
 
@@ -532,6 +543,7 @@ class OpenAIChatModel(ChatModelBase):
                         block_id=tool_call.id or stored_id,
                         name=delta_name or stored_name,
                         input=delta_args or "",
+                        **_tool_call_extras(tool_call),
                     )
 
                 if (
@@ -643,6 +655,7 @@ class OpenAIChatModel(ChatModelBase):
                         id=tool_call.id,
                         name=tool_call.function.name,
                         input=tool_call.function.arguments,
+                        **_tool_call_extras(tool_call),
                     ),
                 )
 

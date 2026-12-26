@@ -173,6 +173,11 @@ class ToolCallBlock(BaseModel):
     """The name of the tool to be called."""
     input: str
     """The raw JSON string input of the tool, accumulated during streaming."""
+    google_thought_signature: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    """Opaque signature for replaying a Gemini call via the OpenAI API."""
     state: ToolCallState = ToolCallState.PENDING
     """The tool call state
     - 'pending': the initial state when the tool call hasn't been processed
