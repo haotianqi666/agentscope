@@ -5,7 +5,7 @@ import re
 from abc import ABC
 from typing import Any
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from ._formatter_base import (
     FormatterBase,
@@ -313,6 +313,23 @@ class OpenAIChatFormatter(_OpenAIFormatterBase):
         ),
     )
 
+    _signature_scope: str | None = PrivateAttr(default=None)
+
+    def with_signature_scope(self, scope: str) -> "OpenAIChatFormatter":
+        """Bind replay to one request without mutating a shared formatter.
+
+        Args:
+            scope (`str`):
+                Fingerprint of the request's endpoint and model.
+
+        Returns:
+            `OpenAIChatFormatter`: A request-local copy of the formatter.
+        """
+        formatter = self.model_copy()
+        # pylint: disable-next=protected-access
+        formatter._signature_scope = scope
+        return formatter
+
     async def format(
         self,
         msgs: list[Msg],
@@ -408,7 +425,12 @@ class OpenAIChatFormatter(_OpenAIFormatterBase):
                         },
                     }
                     signature = block.google_thought_signature
-                    if signature:
+                    if (
+                        signature
+                        and self._signature_scope
+                        and block.google_signature_scope
+                        == self._signature_scope
+                    ):
                         call["extra_content"] = {
                             "google": {"thought_signature": signature},
                         }

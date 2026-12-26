@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """The OpenAI Chat Completions model implementation."""
 import base64
+import hashlib
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
@@ -49,14 +50,20 @@ else:
     AsyncStream = Any
 
 
-def _tool_call_extras(tool_call: Any) -> dict[str, str]:
+def _tool_call_extras(
+    tool_call: Any,
+    scope: str | None,
+) -> dict[str, str]:
     """Keep only the signature required by Gemini's OpenAI endpoint."""
     extra = getattr(tool_call, "extra_content", None)
     google = extra.get("google") if isinstance(extra, Mapping) else None
     if isinstance(google, Mapping):
         signature = google.get("thought_signature")
-        if isinstance(signature, str) and signature:
-            return {"google_thought_signature": signature}
+        if scope and isinstance(signature, str) and signature:
+            return {
+                "google_thought_signature": signature,
+                "google_signature_scope": scope,
+            }
     return {}
 
 
@@ -290,7 +297,20 @@ class OpenAIChatModel(ChatModelBase):
                 generator of ``ChatResponse`` objects when streaming is
                 enabled.
         """
-        formatted_messages = await self.formatter.format(messages)
+        # History can move across providers. Never persist the raw URL,
+        # which may include credentials, or share state between requests.
+        request_model = _sdk_model_name(
+            model_name,
+            generate_kwargs,
+            self.extra_body,
+        )
+        scope = hashlib.sha256(
+            f"{self.client.base_url}\0{request_model}".encode(),
+        ).hexdigest()
+        formatter = self.formatter
+        if isinstance(formatter, OpenAIChatFormatter):
+            formatter = formatter.with_signature_scope(scope)
+        formatted_messages = await formatter.format(messages)
 
         kwargs: dict[str, Any] = {
             "model": model_name,
@@ -363,18 +383,21 @@ class OpenAIChatModel(ChatModelBase):
             return self._parse_stream_response(
                 start_datetime,
                 response,
+                signature_scope=scope,
             )
 
         return self._parse_completion_response(
             start_datetime,
             response,
             audio_fmt,
+            signature_scope=scope,
         )
 
     async def _parse_stream_response(
         self,
         start_datetime: datetime,
         response: AsyncStream,
+        signature_scope: str | None = None,
     ) -> AsyncGenerator[ChatResponse, None]:
         """Parse the OpenAI Chat streaming response.
 
@@ -389,6 +412,8 @@ class OpenAIChatModel(ChatModelBase):
                 The start datetime of the response generation.
             response (`AsyncStream`):
                 The OpenAI async stream object.
+            signature_scope (`str | None`):
+                Endpoint and model fingerprint for Gemini tool calls.
 
         Yields:
             `ChatResponse`:
@@ -543,7 +568,7 @@ class OpenAIChatModel(ChatModelBase):
                         block_id=tool_call.id or stored_id,
                         name=delta_name or stored_name,
                         input=delta_args or "",
-                        **_tool_call_extras(tool_call),
+                        **_tool_call_extras(tool_call, signature_scope),
                     )
 
                 if (
@@ -561,6 +586,7 @@ class OpenAIChatModel(ChatModelBase):
         start_datetime: datetime,
         response: ChatCompletion,
         audio_format: str = "wav",
+        signature_scope: str | None = None,
     ) -> ChatResponse:
         """Parse the OpenAI Chat non-streaming response.
 
@@ -572,6 +598,8 @@ class OpenAIChatModel(ChatModelBase):
             audio_format (`str`, defaults to ``"wav"``):
                 The audio format requested (used to set the media type on
                 the output ``DataBlock``).
+            signature_scope (`str | None`):
+                Endpoint and model fingerprint for Gemini tool calls.
 
         Returns:
             `ChatResponse`:
@@ -655,7 +683,7 @@ class OpenAIChatModel(ChatModelBase):
                         id=tool_call.id,
                         name=tool_call.function.name,
                         input=tool_call.function.arguments,
-                        **_tool_call_extras(tool_call),
+                        **_tool_call_extras(tool_call, signature_scope),
                     ),
                 )
 

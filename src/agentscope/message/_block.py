@@ -178,6 +178,11 @@ class ToolCallBlock(BaseModel):
         exclude_if=lambda value: value is None,
     )
     """Opaque signature for replaying a Gemini call via the OpenAI API."""
+    google_signature_scope: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    """Fingerprint of the endpoint and model that issued the signature."""
     state: ToolCallState = ToolCallState.PENDING
     """The tool call state
     - 'pending': the initial state when the tool call hasn't been processed

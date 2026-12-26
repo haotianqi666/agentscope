@@ -209,6 +209,7 @@ class _AccToolCallBlock(ToolCallBlock):
         # The signature may arrive after the initial argument delta.
         if block.google_thought_signature:
             self.google_thought_signature = block.google_thought_signature
+            self.google_signature_scope = block.google_signature_scope
         # Most providers carry ``name`` on the opening delta only, but some
         # send an empty one first and fill the name in afterwards. The
         # adapters record ``"unknown"`` for a delta without a name, so that

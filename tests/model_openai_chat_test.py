@@ -17,7 +17,7 @@ from functools import partial
 from typing import Any
 import unittest
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
@@ -418,6 +418,7 @@ class TestOpenAIChatNonStream(IsolatedAsyncioTestCase):
                 {"id": "b", "name": "time", "arguments": "{}"},
             ],
         )
+        self.mock_client.base_url = "https://example.test/gemini/"
         calls = completion.choices[0].message.tool_calls
         calls[0].extra_content = {
             "google": {"thought_signature": "c2ln", "other": "ignore"},
@@ -434,7 +435,20 @@ class TestOpenAIChatNonStream(IsolatedAsyncioTestCase):
                 ToolResultBlock(id="b", name="time", output="noon"),
             ],
         )
-        await self.model([Msg.model_validate_json(history.model_dump_json())])
+        saved = history.model_dump_json()
+        self.assertNotIn(self.mock_client.base_url, saved)
+        restored = Msg.model_validate_json(saved)
+        # A shared history may later be sent to a different model or URL.
+        with patch.object(self.mock_client, "base_url", "https://other.test/"):
+            await self.model([restored])
+        switched = create.call_args.kwargs["messages"][0]["tool_calls"]
+        self.assertNotIn("extra_content", switched[0])
+        await self.model([restored], extra_body={"model": "other-model"})
+        switched = create.call_args.kwargs["messages"][0]["tool_calls"]
+        self.assertNotIn("extra_content", switched[0])
+
+        # Neither call should have mutated the stored history.
+        await self.model([restored])
         sent = create.call_args.kwargs["messages"]
         self.assertEqual(
             sent[0]["tool_calls"],
@@ -1044,7 +1058,13 @@ class TestOpenAIChatStream(IsolatedAsyncioTestCase):
         )
         responses = [r async for r in await self.model([])]
         history = AssistantMsg("assistant", content=responses[-1].content)
-        sent = await self.model.formatter.format([history])
+        create = self.mock_client.chat.completions.create
+        create.return_value = _MockAsyncStream(
+            [_make_stream_chunk(delta_text="ok", finish_reason="stop")],
+        )
+        async for _ in await self.model([history]):
+            pass
+        sent = create.call_args.kwargs["messages"]
         self.assertEqual(
             sent[0]["tool_calls"],
             [
